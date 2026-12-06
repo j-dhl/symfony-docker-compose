@@ -1,0 +1,44 @@
+name: restore-missing-files
+on:
+  push:
+    paths:
+      - .github/workflows/restore-missing-files.yml
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    env:
+      UP_REPO: daynis-olman/symfony-docker-compose
+      UP_BRANCH: master
+      MAXB: '350000'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore files missing from the mirror
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$UP_BRANCH" "https://github.com/$UP_REPO" /tmp/up
+          rm -rf /tmp/up/.git
+          added=0
+          skipped_encoded=0
+          while IFS= read -r -d '' f; do
+            rel="${f#/tmp/up/}"
+            if [ -d ".mirror-binary/$rel" ] || ls ".mirror-binary/$rel".b64* >/dev/null 2>&1; then
+              skipped_encoded=$((skipped_encoded+1)); continue
+            fi
+            if [ -f "$rel" ] && [ -s "$rel" ]; then continue; fi
+            sz=$(stat -c%s "$f")
+            if [ "$sz" -gt "$MAXB" ] || LC_ALL=C grep -qP '\x00' "$f"; then
+              echo "REFUSING binary/oversized file: $rel"; exit 1
+            fi
+            mkdir -p "$(dirname "$rel")"
+            cp "$f" "$rel"
+            added=$((added+1))
+          done < <(find /tmp/up -type f -print0)
+          echo "restored=$added already_encoded=$skipped_encoded"
+          if [ "$added" -eq 0 ]; then exit 0; fi
+          git config user.name 'mirror-restore'
+          git config user.email 'mirror-restore@users.noreply.github.com'
+          git add -A
+          git commit -m "Restore files missing from upstream $UP_REPO@$UP_BRANCH"
+          git push
